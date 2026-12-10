@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { LDrawLoader } from 'three/examples/jsm/loaders/LDrawLoader.js';
+import { LDrawConditionalLineMaterial } from 'three/examples/jsm/materials/LDrawConditionalLineMaterial.js';
 import {
   getBrickDef,
   getColor,
@@ -49,6 +51,10 @@ export class LegoSceneEngine {
   private baseplateGroup: THREE.Group;
   private baseplateHitMesh: THREE.Mesh | null = null;
   private bricksGroup: THREE.Group;
+  private ldrawGroup: THREE.Group;
+  private ldrawModelRoot: THREE.Group | null = null;
+  private ldrawOriginalPos = new Map<THREE.Object3D, THREE.Vector3>();
+  private ldrawCenterLocal = new THREE.Vector3();
   private ghostGroup: THREE.Group;
 
   private brickMeshes = new Map<string, THREE.Group>();
@@ -57,6 +63,8 @@ export class LegoSceneEngine {
 
   private explodedFactor = 0;
   private assemblyCount = Infinity;
+  private needsRender = true;
+  private isAutoRotating = false;
 
   // Builder interaction state
   private activeTool: BuilderTool = 'place';
@@ -99,7 +107,7 @@ export class LegoSceneEngine {
       alpha: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -115,6 +123,9 @@ export class LegoSceneEngine {
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
     this.controls.minDistance = 4;
     this.controls.maxDistance = 65;
+    this.controls.addEventListener('change', () => {
+      this.needsRender = true;
+    });
 
     this.sharedStudGeo = new THREE.CylinderGeometry(
       STUD_RADIUS,
@@ -127,9 +138,11 @@ export class LegoSceneEngine {
 
     this.baseplateGroup = new THREE.Group();
     this.bricksGroup = new THREE.Group();
+    this.ldrawGroup = new THREE.Group();
     this.ghostGroup = new THREE.Group();
     this.scene.add(this.baseplateGroup);
     this.scene.add(this.bricksGroup);
+    this.scene.add(this.ldrawGroup);
     this.scene.add(this.ghostGroup);
 
     this.rebuildBaseplate();
@@ -402,7 +415,110 @@ export class LegoSceneEngine {
     );
   }
 
+  private clearLDrawModel(): void {
+    while (this.ldrawGroup.children.length > 0) {
+      this.ldrawGroup.remove(this.ldrawGroup.children[0]);
+    }
+    this.ldrawModelRoot = null;
+    this.ldrawOriginalPos.clear();
+  }
+
+  public async loadLDrawModel(opts: {
+    url?: string;
+    text?: string;
+  }): Promise<{ numBuildingSteps: number; partCount: number }> {
+    // Clear simple brick meshes and previous LDraw model
+    while (this.bricksGroup.children.length > 0) {
+      this.bricksGroup.remove(this.bricksGroup.children[0]);
+    }
+    this.brickMeshes.clear();
+    this.bricksData = [];
+    this.sortedIds = [];
+    this.clearLDrawModel();
+
+    const loader = new LDrawLoader();
+    loader.setConditionalLineMaterial(LDrawConditionalLineMaterial as never);
+    loader.smoothNormals = true;
+
+    const group: THREE.Group = await new Promise((resolve, reject) => {
+      if (opts.text) {
+        loader.parse(opts.text, (g) => resolve(g), reject);
+      } else if (opts.url) {
+        loader.load(opts.url, (g) => resolve(g), undefined, reject);
+      } else {
+        reject(new Error('Lipsește sursa LDraw (url sau text).'));
+      }
+    });
+
+    if (this.disposed) {
+      return { numBuildingSteps: 1, partCount: 0 };
+    }
+
+    // LDraw uses +Y down and 20 LDU = 1 stud; scale 0.05 => 1 stud = 1 unit
+    group.rotation.x = Math.PI;
+    group.scale.setScalar(0.05);
+
+    let meshCount = 0;
+    group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        meshCount += 1;
+      }
+    });
+    const enableShadows = meshCount < 350;
+    if (enableShadows) {
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
+    }
+
+    let partCount = 0;
+    // Save original child positions for Exploded View
+    const localBox = new THREE.Box3().setFromObject(group);
+    const localCenter = new THREE.Vector3();
+    localBox.getCenter(localCenter);
+    this.ldrawCenterLocal.copy(localCenter);
+
+    for (const child of group.children) {
+      this.ldrawOriginalPos.set(child, child.position.clone());
+      if (child.userData?.buildingStep !== undefined) {
+        partCount += 1;
+      }
+    }
+
+    const wrapper = new THREE.Group();
+    wrapper.add(group);
+    wrapper.updateMatrixWorld(true);
+
+    // Center XZ and place bottom cleanly at y = 0
+    const box = new THREE.Box3().setFromObject(wrapper);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    wrapper.position.set(-center.x, -box.min.y, -center.z);
+
+    this.ldrawGroup.add(wrapper);
+    this.ldrawModelRoot = group;
+
+    const numBuildingSteps = Math.max(
+      1,
+      Number(group.userData?.numBuildingSteps) || 1
+    );
+    this.assemblyCount = numBuildingSteps;
+    this.explodedFactor = 0;
+    this.applyAssemblyVisibility();
+    this.fitCameraToModel();
+    this.needsRender = true;
+
+    return {
+      numBuildingSteps,
+      partCount: Math.max(partCount, group.children.length),
+    };
+  }
+
   public setBricks(bricks: PlacedBrick[], fitCamera = false): void {
+    this.clearLDrawModel();
     this.bricksData = bricks;
 
     // Clear existing meshes
@@ -437,14 +553,26 @@ export class LegoSceneEngine {
     if (fitCamera && bricks.length > 0) {
       this.fitCameraToModel();
     }
+    this.needsRender = true;
   }
 
   public setAssemblyCount(count: number): void {
     this.assemblyCount = count;
     this.applyAssemblyVisibility();
+    this.needsRender = true;
   }
 
   private applyAssemblyVisibility(): void {
+    if (this.ldrawModelRoot) {
+      for (const child of this.ldrawModelRoot.children) {
+        const step = child.userData?.buildingStep;
+        if (typeof step === 'number') {
+          child.visible = step < this.assemblyCount;
+        }
+      }
+      return;
+    }
+
     this.sortedIds.forEach((id, index) => {
       const group = this.brickMeshes.get(id);
       if (group) {
@@ -455,22 +583,45 @@ export class LegoSceneEngine {
 
   public setExplodedFactor(factor: number): void {
     this.explodedFactor = Math.max(0, Math.min(1, factor));
+
+    if (this.ldrawModelRoot) {
+      for (const child of this.ldrawModelRoot.children) {
+        const orig = this.ldrawOriginalPos.get(child);
+        if (!orig) continue;
+        // Spread radially & vertically in LDraw local space
+        const step = Number(child.userData?.buildingStep) || 0;
+        const spread = this.explodedFactor * 0.45;
+        child.position.set(
+          orig.x * (1 + spread),
+          orig.y * (1 + spread) - step * 3.5 * this.explodedFactor,
+          orig.z * (1 + spread)
+        );
+      }
+      this.needsRender = true;
+      return;
+    }
+
     for (const brick of this.bricksData) {
       const group = this.brickMeshes.get(brick.id);
       if (group) {
         this.positionBrickGroup(group, brick);
       }
     }
+    this.needsRender = true;
   }
 
   public setAutoRotate(enabled: boolean): void {
+    this.isAutoRotating = enabled;
     this.controls.autoRotate = enabled;
     this.controls.autoRotateSpeed = 1.8;
+    if (enabled) this.needsRender = true;
   }
 
   public fitCameraToModel(): void {
     const box = new THREE.Box3();
-    if (this.bricksGroup.children.length > 0) {
+    if (this.ldrawGroup.children.length > 0) {
+      box.setFromObject(this.ldrawGroup);
+    } else if (this.bricksGroup.children.length > 0) {
       box.setFromObject(this.bricksGroup);
     } else {
       box.set(new THREE.Vector3(-6, 0, -6), new THREE.Vector3(6, 4, 6));
@@ -482,12 +633,12 @@ export class LegoSceneEngine {
     box.getSize(size);
 
     const maxDim = Math.max(size.x, size.y, size.z, 6);
-    const dist = maxDim * 1.65;
+    const dist = maxDim * 1.55;
 
     this.controls.target.copy(center);
     this.camera.position.set(
       center.x + dist * 0.78,
-      center.y + dist * 0.62,
+      center.y + dist * 0.56,
       center.z + dist * 0.85
     );
     this.controls.update();
@@ -721,13 +872,17 @@ export class LegoSceneEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.needsRender = true;
   }
 
   private animate = (): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    const updated = this.controls.update();
+    if (this.mode === 'builder' || this.isAutoRotating || updated || this.needsRender) {
+      this.renderer.render(this.scene, this.camera);
+      this.needsRender = false;
+    }
   };
 
   public dispose(): void {

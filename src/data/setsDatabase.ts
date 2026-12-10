@@ -396,6 +396,102 @@ export function computeManifestFromBricks(bricks: PlacedBrick[]): SetPartRequire
 
 const RAW_BUILTIN_SETS: Omit<LegoSet, 'partsManifest'>[] = [
   {
+    code: '7140',
+    name: 'X-wing Fighter (1:1 Real)',
+    theme: 'Star Wars · LDraw 1:1',
+    year: 1999,
+    officialPieceCount: 266,
+    description:
+      'Model oficial LDraw 1:1 cu toate piesele reale: aripi S-foils, cabină transparentă, tunuri laser, R2-D2 și pașii reali de asamblare.',
+    source: 'ldraw',
+    ldrawUrl: './models/7140.mpd',
+    bricks: [],
+  },
+  {
+    code: '10174',
+    name: 'Imperial AT-ST UCS (1:1 Real)',
+    theme: 'Star Wars UCS · LDraw 1:1',
+    year: 2006,
+    officialPieceCount: 1068,
+    description:
+      'Set Ultimate Collector Series reconstruit 1:1 piesă cu piesă în format LDraw, cu picioare articulate, cabină detaliată și armamente laterale.',
+    source: 'ldraw',
+    ldrawUrl: './models/10174.mpd',
+    bricks: [],
+  },
+  {
+    code: '5935',
+    name: 'Island Hopper (1:1 Real)',
+    theme: 'Adventurers · LDraw 1:1',
+    year: 2000,
+    officialPieceCount: 201,
+    description:
+      'Hidroavion clasic LEGO reconstruit 1:1 cu flotoare duble, elice, aripi reale și detalii din biblioteca oficială LDraw.',
+    source: 'ldraw',
+    ldrawUrl: './models/5935.mpd',
+    bricks: [],
+  },
+  {
+    code: '1621',
+    name: 'Lunar MPV Vehicle (1:1 Real)',
+    theme: 'Classic Space · LDraw 1:1',
+    year: 1989,
+    officialPieceCount: 115,
+    description:
+      'Vehicul lunar Classic Space 1:1 cu roți reale, antenă radar, braț articulat și parbriz transparent.',
+    source: 'ldraw',
+    ldrawUrl: './models/1621.mpd',
+    bricks: [],
+  },
+  {
+    code: '889',
+    name: 'Radar Truck (1:1 Real)',
+    theme: 'Classic Space · LDraw 1:1',
+    year: 1979,
+    officialPieceCount: 59,
+    description:
+      'Camion radar Classic Space din 1979, randat 1:1 cu piese oficiale LDraw.',
+    source: 'ldraw',
+    ldrawUrl: './models/889.mpd',
+    bricks: [],
+  },
+  {
+    code: '4489',
+    name: 'AT-AT Mini (1:1 Real)',
+    theme: 'Star Wars · LDraw 1:1',
+    year: 2003,
+    officialPieceCount: 98,
+    description:
+      'Imperial AT-AT Mini oficial reconstruit 1:1 cu articulații și plăci înclinate reale.',
+    source: 'ldraw',
+    ldrawUrl: './models/4489.mpd',
+    bricks: [],
+  },
+  {
+    code: '30023',
+    name: 'Lighthouse (1:1 Real)',
+    theme: 'Creator · LDraw 1:1',
+    year: 2011,
+    officialPieceCount: 44,
+    description:
+      'Far maritim LEGO Creator 1:1 cu stâncă, cabină luminoasă și acoperiș conic real.',
+    source: 'ldraw',
+    ldrawUrl: './models/30023.mpd',
+    bricks: [],
+  },
+  {
+    code: '6965',
+    name: 'TIE Interceptor (1:1 Real)',
+    theme: 'Star Wars · LDraw 1:1',
+    year: 2004,
+    officialPieceCount: 32,
+    description:
+      'TIE Interceptor oficial Star Wars 1:1 cu aripi unghiulare și cabină sferică.',
+    source: 'ldraw',
+    ldrawUrl: './models/6965.mpd',
+    bricks: [],
+  },
+  {
     code: '10281',
     name: 'Bonsai Tree',
     theme: 'Icons · Botanical',

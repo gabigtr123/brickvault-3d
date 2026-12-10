@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  FileUp,
   Hammer,
   Layers,
+  Loader2,
   Pause,
   Play,
   Plus,
@@ -45,16 +47,20 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
 }) => {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<LegoSceneEngine | null>(null);
+  const ldrawInputRef = useRef<HTMLInputElement | null>(null);
 
   const [codeInput, setCodeInput] = useState(selectedSet.code);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  const [assemblyStep, setAssemblyStep] = useState(selectedSet.bricks.length);
+  const [loadingModel, setLoadingModel] = useState(false);
+  const [maxSteps, setMaxSteps] = useState(Math.max(1, selectedSet.bricks.length));
+  const [assemblyStep, setAssemblyStep] = useState(Math.max(1, selectedSet.bricks.length));
   const [isPlaying, setIsPlaying] = useState(false);
   const [exploded, setExploded] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
 
+  const isLDraw = Boolean(selectedSet.ldrawUrl || selectedSet.ldrawText);
   const ownedRecord = ownedSets.find((s) => s.code === selectedSet.code);
   const manifest =
     selectedSet.partsManifest ?? computeManifestFromBricks(selectedSet.bricks);
@@ -72,20 +78,53 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
     };
   }, []);
 
-  // Load selected set into 3D viewer
+  // Load selected set into 3D viewer (supports both 1:1 LDraw and Brick-built sets)
   useEffect(() => {
     setCodeInput(selectedSet.code);
-    setAssemblyStep(selectedSet.bricks.length);
     setIsPlaying(false);
     setExploded(false);
     setSearchError(null);
 
     const engine = engineRef.current;
-    if (engine) {
+    if (!engine) return;
+
+    let cancelled = false;
+
+    if (selectedSet.ldrawUrl || selectedSet.ldrawText) {
+      setLoadingModel(true);
+      engine
+        .loadLDrawModel({
+          url: selectedSet.ldrawUrl,
+          text: selectedSet.ldrawText,
+        })
+        .then(({ numBuildingSteps }) => {
+          if (cancelled) return;
+          const steps = Math.max(1, numBuildingSteps);
+          setMaxSteps(steps);
+          setAssemblyStep(steps);
+          setLoadingModel(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          console.error('LDraw load error:', err);
+          setLoadingModel(false);
+          setSearchError(
+            'Nu am putut încărca modelul LDraw 1:1. Asigură-te că fișierul .mpd este complet (packed).'
+          );
+        });
+    } else {
+      setLoadingModel(false);
+      const count = Math.max(1, selectedSet.bricks.length);
+      setMaxSteps(count);
+      setAssemblyStep(count);
       engine.setExplodedFactor(0);
       engine.setBricks(selectedSet.bricks, true);
-      engine.setAssemblyCount(selectedSet.bricks.length);
+      engine.setAssemblyCount(count);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedSet]);
 
   // Sync assembly step
@@ -106,21 +145,21 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
   // Auto-play assembly animation
   useEffect(() => {
     if (!isPlaying) return;
-    const total = selectedSet.bricks.length;
-    if (assemblyStep >= total) {
+    if (assemblyStep >= maxSteps) {
       setAssemblyStep(1);
     }
+    const intervalMs = isLDraw ? 260 : 110;
     const timer = window.setInterval(() => {
       setAssemblyStep((prev) => {
-        if (prev >= total) {
+        if (prev >= maxSteps) {
           setIsPlaying(false);
-          return total;
+          return maxSteps;
         }
         return prev + 1;
       });
-    }, 110);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, selectedSet.bricks.length]);
+  }, [isPlaying, maxSteps, isLDraw]);
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,7 +168,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
 
     setSearchError(null);
 
-    // 1. Check built-in 3D catalog
+    // 1. Check built-in catalog (includes 1:1 LDraw models + brick models)
     const builtin = findBuiltinSet(clean);
     if (builtin) {
       onSelectSet(builtin);
@@ -162,13 +201,45 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
     }
 
     setSearchError(
-      `Codul "${clean}" nu este în catalogul demo integrat (8 seturi 3D). Poți activa căutarea live pentru toate cele 20.000+ seturi LEGO adăugând o cheie gratuită Rebrickable în "Baza de Date".`
+      `Codul "${clean}" nu este în catalogul integrat. Încearcă un set 1:1 (ex: 7140, 10174, 5935, 1621, 889), încarcă un fișier .mpd/.ldr sau adaugă cheia Rebrickable în "Baza de Date".`
     );
   };
 
+  const handleImportLDrawFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const baseName = file.name.replace(/\.(mpd|ldr)$/i, '');
+      const codeMatch = baseName.match(/^(\d{3,6})/);
+      const code = codeMatch ? codeMatch[1] : baseName.slice(0, 10).toUpperCase();
+
+      const customLDrawSet: LegoSet = {
+        code,
+        name: baseName,
+        theme: 'Import LDraw 1:1',
+        year: new Date().getFullYear(),
+        officialPieceCount: 0,
+        description: `Model 3D 1:1 importat din fișierul ${file.name}.`,
+        source: 'ldraw',
+        ldrawText: text,
+        bricks: [],
+      };
+      onSelectSet(customLDrawSet);
+      onToast(`Fișierul LDraw "${file.name}" încărcat 1:1 în 3D!`);
+    } catch {
+      setSearchError('Nu am putut citi fișierul LDraw.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const ldrawSets = BUILTIN_LEGO_SETS.filter((s) => s.source === 'ldraw');
+  const studioSets = BUILTIN_LEGO_SETS.filter((s) => s.source !== 'ldraw');
+
   return (
     <div className="workspace">
-      {/* Left Sidebar: Code Lookup & Set Catalog */}
+      {/* Left Sidebar: Code Lookup, LDraw Import & Set Catalog */}
       <aside className="sidebar-left">
         <div className="panel-section">
           <h1 className="section-label">Caută după Cod LEGO</h1>
@@ -177,7 +248,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               id="input-set-code"
               type="text"
               className="input-field input-mono"
-              placeholder="ex: 75192, 10281..."
+              placeholder="ex: 7140, 10174, 5935..."
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value)}
             />
@@ -191,6 +262,24 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               <span>{searching ? '...' : 'Vezi 3D'}</span>
             </button>
           </form>
+
+          <button
+            id="btn-import-ldraw"
+            type="button"
+            className="btn btn-sm"
+            style={{ width: '100%', marginTop: 8 }}
+            onClick={() => ldrawInputRef.current?.click()}
+          >
+            <FileUp size={14} />
+            <span>Importă model 1:1 (.mpd / .ldr)</span>
+          </button>
+          <input
+            ref={ldrawInputRef}
+            type="file"
+            accept=".mpd,.ldr"
+            style={{ display: 'none' }}
+            onChange={handleImportLDrawFile}
+          />
 
           {searchError && (
             <div
@@ -221,10 +310,40 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
 
         <div className="panel-scroll">
           <div className="section-label">
-            Catalog 3D Integrat ({BUILTIN_LEGO_SETS.length} seturi)
+            Seturi Oficiale 1:1 LDraw ({ldrawSets.length})
+          </div>
+          <div className="set-chip-grid" style={{ marginBottom: 16 }}>
+            {ldrawSets.map((set) => {
+              const isOwned = ownedSets.some((o) => o.code === set.code);
+              const isSelected = selectedSet.code === set.code;
+              return (
+                <button
+                  key={set.code}
+                  id={`set-card-${set.code}`}
+                  type="button"
+                  className={`set-list-item ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onSelectSet(set)}
+                >
+                  <span className="set-code-badge">#{set.code}</span>
+                  <div className="set-item-meta">
+                    <div className="set-item-name">{set.name.replace(' (1:1 Real)', '')}</div>
+                    <div className="set-item-sub">
+                      1:1 Real · {set.officialPieceCount} piese · {set.year}
+                    </div>
+                  </div>
+                  {isOwned && (
+                    <span className="owned-dot" title="În colecția ta" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="section-label">
+            Mini-modele Editabile în Studio ({studioSets.length})
           </div>
           <div className="set-chip-grid">
-            {BUILTIN_LEGO_SETS.map((set) => {
+            {studioSets.map((set) => {
               const isOwned = ownedSets.some((o) => o.code === set.code);
               const isSelected = selectedSet.code === set.code;
               return (
@@ -256,16 +375,45 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
       <main className="viewport-stage">
         <div ref={canvasHostRef} className="viewport-canvas-host" />
 
+        {loadingModel && (
+          <div
+            className="floating-card"
+            style={{
+              position: 'absolute',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              zIndex: 12,
+            }}
+          >
+            <Loader2 size={18} className="spin-icon" />
+            <strong>Se încarcă geometria 1:1 LDraw...</strong>
+          </div>
+        )}
+
         {/* Top Floating Info & Camera Controls */}
         <div className="viewport-overlay-top">
           <div className="floating-card">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="set-code-badge" style={{ background: 'var(--lego-red)', color: '#fff', borderColor: 'var(--lego-red)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span
+                className="set-code-badge"
+                style={{
+                  background: 'var(--lego-red)',
+                  color: '#fff',
+                  borderColor: 'var(--lego-red)',
+                }}
+              >
                 #{selectedSet.code}
               </span>
               <strong style={{ fontFamily: 'var(--font-display)', fontSize: 16 }}>
-                {selectedSet.name}
+                {selectedSet.name.replace(' (1:1 Real)', '')}
               </strong>
+              {isLDraw && (
+                <span className="badge badge-yellow">1:1 LDraw Oficial</span>
+              )}
               {ownedRecord && (
                 <span className="badge badge-green">
                   <Check size={12} /> În Depozit (×{ownedRecord.quantity})
@@ -273,8 +421,10 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               )}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
-              {selectedSet.theme} · {selectedSet.year} ·{' '}
-              {selectedSet.officialPieceCount.toLocaleString()} piese oficiale ({selectedSet.bricks.length} piese în modelul 3D)
+              {selectedSet.theme} · {selectedSet.year}
+              {selectedSet.officialPieceCount > 0 &&
+                ` · ${selectedSet.officialPieceCount.toLocaleString()} piese oficiale`}
+              {isLDraw && ` · ${maxSteps} pași reali de asamblare`}
             </div>
           </div>
 
@@ -284,7 +434,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               type="button"
               className={`btn btn-sm ${exploded ? 'btn-active' : ''}`}
               onClick={() => setExploded((v) => !v)}
-              title="Vedere explodată pe straturi"
+              title="Vedere explodată"
             >
               <Layers size={14} />
               <span>Explodat</span>
@@ -318,6 +468,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               type="button"
               className="btn btn-sm btn-dark"
               onClick={() => setIsPlaying((p) => !p)}
+              disabled={loadingModel}
             >
               {isPlaying ? <Pause size={14} /> : <Play size={14} />}
               <span>{isPlaying ? 'Pauză' : 'Asamblează'}</span>
@@ -327,8 +478,8 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               type="range"
               className="range-slider"
               min={1}
-              max={Math.max(1, selectedSet.bricks.length)}
-              value={assemblyStep}
+              max={Math.max(1, maxSteps)}
+              value={Math.min(assemblyStep, maxSteps)}
               onChange={(e) => {
                 setIsPlaying(false);
                 setAssemblyStep(Number(e.target.value));
@@ -339,15 +490,18 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
                 fontFamily: 'var(--font-mono)',
                 fontSize: 12,
                 fontWeight: 600,
-                minWidth: 64,
+                minWidth: 72,
                 textAlign: 'right',
               }}
             >
-              {assemblyStep}/{selectedSet.bricks.length}
+              {isLDraw ? `Pas ${assemblyStep}/${maxSteps}` : `${assemblyStep}/${maxSteps}`}
             </span>
           </div>
 
-          <div className="floating-card" style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+          <div
+            className="floating-card"
+            style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}
+          >
             Drag: 3D · Scroll: Zoom
           </div>
         </div>
@@ -374,60 +528,83 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
                   : 'Adaugă în Depozitul Meu'}
               </span>
             </button>
-            <button
-              id="btn-remix-in-studio"
-              type="button"
-              className="btn btn-dark"
-              onClick={() => onOpenInStudio(selectedSet)}
-            >
-              <Hammer size={15} />
-              <span>Modifică / Remix în Studio 3D</span>
-            </button>
+            {!isLDraw && (
+              <button
+                id="btn-remix-in-studio"
+                type="button"
+                className="btn btn-dark"
+                onClick={() => onOpenInStudio(selectedSet)}
+              >
+                <Hammer size={15} />
+                <span>Modifică / Remix în Studio 3D</span>
+              </button>
+            )}
           </div>
         </div>
 
         <div className="panel-scroll">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: 10,
-            }}
-          >
-            <span className="section-label" style={{ margin: 0 }}>
-              Lista de Piese ({manifest.length} tipuri)
-            </span>
-            <span className="badge badge-neutral">
-              <Sparkles size={11} /> 3D BOM
-            </span>
-          </div>
-          <div className="bom-list">
-            {manifest.map((req) => {
-              const def = getBrickDef(req.partId);
-              const col = getColor(req.colorId);
-              return (
-                <div key={`${req.partId}:${req.colorId}`} className="bom-row">
-                  <div className="bom-left">
-                    <span
-                      className="color-dot"
-                      style={{ background: col.hex }}
-                      title={col.roName}
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {def.roName}
+          {isLDraw ? (
+            <div>
+              <div className="section-label">Model 1:1 LDraw Oficial</div>
+              <p style={{ margin: '0 0 10px 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Acest model folosește geometria oficială <strong>LDraw</strong> la scară 1:1 — fiecare aripă, cabină, roată și piesă specială este randată exact ca în setul real, cu pașii originali din instrucțiuni.
+              </p>
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                Poți încărca orice alt set oficial descărcând fișiere <code>.mpd</code> packed (ex: din LDraw OMR sau exportate din BrickLink Studio) folosind butonul <strong>Importă model 1:1</strong> din stânga.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 10,
+                }}
+              >
+                <span className="section-label" style={{ margin: 0 }}>
+                  Lista de Piese ({manifest.length} tipuri)
+                </span>
+                <span className="badge badge-neutral">
+                  <Sparkles size={11} /> 3D BOM
+                </span>
+              </div>
+              <div className="bom-list">
+                {manifest.map((req) => {
+                  const def = getBrickDef(req.partId);
+                  const col = getColor(req.colorId);
+                  return (
+                    <div key={`${req.partId}:${req.colorId}`} className="bom-row">
+                      <div className="bom-left">
+                        <span
+                          className="color-dot"
+                          style={{ background: col.hex }}
+                          title={col.roName}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {def.roName}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {col.roName} · #{def.partId}
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {col.roName} · #{def.partId}
-                      </div>
+                      <span className="bom-qty">×{req.quantity}</span>
                     </div>
-                  </div>
-                  <span className="bom-qty">×{req.quantity}</span>
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </aside>
     </div>

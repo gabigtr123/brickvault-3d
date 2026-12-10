@@ -41,14 +41,18 @@ export interface SetPartRequirement {
 }
 
 export interface LegoSet {
-  code: string; // e.g. "10281", "75192"
+  code: string; // e.g. "7140", "10174", "10281"
   name: string;
   theme: string;
   year: number;
   officialPieceCount: number;
   description: string;
-  source: 'builtin' | 'rebrickable' | 'custom';
+  source: 'builtin' | 'ldraw' | 'rebrickable' | 'custom';
   imageUrl?: string;
+  /** Path to a packed 1:1 official LDraw .mpd/.ldr model */
+  ldrawUrl?: string;
+  /** Raw text content of a user-imported .mpd/.ldr model */
+  ldrawText?: string;
   bricks: PlacedBrick[];
   partsManifest?: SetPartRequirement[];
 }
