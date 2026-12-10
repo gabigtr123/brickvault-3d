@@ -1,0 +1,11 @@
+name = "brickvault-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Poți restrânge la "https://gabigtr123.github.io" după deploy
+ALLOWED_ORIGINS = "*"
+LDRAW_LIBRARY_MIRROR = "https://raw.githubusercontent.com/gkjohnson/ldraw-parts-library/master/complete/ldraw"
+
+# Secret opțional (se setează din terminal cu: npx wrangler secret put REBRICKABLE_API_KEY)
+# REBRICKABLE_API_KEY = "..."

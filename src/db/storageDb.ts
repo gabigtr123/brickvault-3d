@@ -26,6 +26,7 @@ export interface DatabaseSnapshot {
 const DEFAULT_SETTINGS: AppSettings = {
   rebrickableApiKey: '',
   defaultBaseplateSize: 16,
+  apiBaseUrl: '',
 };
 
 const STARTER_OWNED_SETS: OwnedSetRecord[] = [
@@ -137,6 +138,7 @@ export async function loadDatabase(): Promise<DatabaseSnapshot> {
     ? {
         rebrickableApiKey: settingsRows[0].rebrickableApiKey ?? '',
         defaultBaseplateSize: settingsRows[0].defaultBaseplateSize ?? 16,
+        apiBaseUrl: settingsRows[0].apiBaseUrl ?? '',
       }
     : DEFAULT_SETTINGS;
 

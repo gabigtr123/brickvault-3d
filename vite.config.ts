@@ -45,12 +45,12 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         runtimeCaching: [
           {
-            urlPattern: /\.(?:mpd|ldr)$/i,
+            urlPattern: /\.(?:mpd|ldr|dat)$/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'ldraw-models-cache',
               expiration: {
-                maxEntries: 20,
+                maxEntries: 500,
                 maxAgeSeconds: 60 * 60 * 24 * 30,
               },
             },

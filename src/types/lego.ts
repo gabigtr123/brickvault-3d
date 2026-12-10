@@ -60,6 +60,7 @@ export interface LegoSet {
 export interface OwnedSetRecord {
   code: string;
   addedAt: string;
+  updatedAt?: string;
   quantity: number;
   customSet?: LegoSet;
 }
@@ -70,6 +71,7 @@ export interface LoosePartRecord {
   partId: string;
   colorId: number;
   quantity: number;
+  updatedAt?: string;
 }
 
 export interface SavedMOC {
@@ -85,7 +87,10 @@ export interface SavedMOC {
 export interface AppSettings {
   rebrickableApiKey: string;
   defaultBaseplateSize: number;
+  apiBaseUrl?: string;
 }
+
+export type SyncStatus = 'local' | 'synced' | 'syncing' | 'offline' | 'error';
 
 export type ActiveTab = 'explorer' | 'studio' | 'storage';
 export type BuilderTool = 'place' | 'paint' | 'eyedropper' | 'delete';

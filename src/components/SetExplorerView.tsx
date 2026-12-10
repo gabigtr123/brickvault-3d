@@ -21,7 +21,7 @@ import {
   normalizeSetCode,
 } from '../data/setsDatabase';
 import { LegoSceneEngine } from '../engine/LegoSceneEngine';
-import { fetchSetFromRebrickable } from '../services/rebrickable';
+import { getLDrawPartsLibraryUrl, searchLegoSetOnline } from '../services/brickApi';
 import type { LegoSet, OwnedSetRecord } from '../types/lego';
 
 interface SetExplorerViewProps {
@@ -31,6 +31,7 @@ interface SetExplorerViewProps {
   onAddSetToStorage: (set: LegoSet) => void;
   onOpenInStudio: (set: LegoSet) => void;
   rebrickableApiKey: string;
+  apiBaseUrl?: string;
   onOpenSettings: () => void;
   onToast: (msg: string) => void;
 }
@@ -42,6 +43,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
   onAddSetToStorage,
   onOpenInStudio,
   rebrickableApiKey,
+  apiBaseUrl,
   onOpenSettings,
   onToast,
 }) => {
@@ -92,10 +94,16 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
 
     if (selectedSet.ldrawUrl || selectedSet.ldrawText) {
       setLoadingModel(true);
+      const isLocalPacked = Boolean(
+        selectedSet.ldrawUrl && !/^https?:\/\//i.test(selectedSet.ldrawUrl)
+      );
+      const partsLibraryUrl = isLocalPacked ? undefined : getLDrawPartsLibraryUrl(apiBaseUrl);
+
       engine
         .loadLDrawModel({
           url: selectedSet.ldrawUrl,
           text: selectedSet.ldrawText,
+          partsLibraryUrl,
         })
         .then(({ numBuildingSteps }) => {
           if (cancelled) return;
@@ -109,7 +117,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
           console.error('LDraw load error:', err);
           setLoadingModel(false);
           setSearchError(
-            'Nu am putut încărca modelul LDraw 1:1. Asigură-te că fișierul .mpd este complet (packed).'
+            'Nu am putut încărca modelul LDraw 1:1. Verifică fișierul .mpd/.ldr sau conectarea Cloudflare Worker pentru piese externe.'
           );
         });
     } else {
@@ -125,7 +133,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedSet]);
+  }, [selectedSet, apiBaseUrl]);
 
   // Sync assembly step
   useEffect(() => {
@@ -180,26 +188,26 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
       return;
     }
 
-    // 3. Try live Rebrickable API if key is configured
-    if (rebrickableApiKey.trim()) {
-      setSearching(true);
-      try {
-        const fetched = await fetchSetFromRebrickable(clean, rebrickableApiKey);
-        onSelectSet(fetched);
-        onToast(`Set #${fetched.code} importat live din Rebrickable!`);
-      } catch (err) {
-        setSearchError(
-          err instanceof Error ? err.message : 'Nu am putut căuta setul în Rebrickable.'
-        );
-      } finally {
-        setSearching(false);
-      }
-      return;
+    // 3. Try live BrickVault API (Cloudflare Worker: LDraw OMR 1:1 + Rebrickable) or direct Rebrickable
+    setSearching(true);
+    try {
+      const fetched = await searchLegoSetOnline(clean, {
+        apiBaseUrl,
+        rebrickableApiKey,
+      });
+      onSelectSet(fetched);
+      onToast(
+        fetched.ldrawUrl
+          ? `Set #${fetched.code} găsit în LDraw OMR 1:1!`
+          : `Set #${fetched.code} importat live din Rebrickable!`
+      );
+    } catch (err) {
+      setSearchError(
+        err instanceof Error ? err.message : 'Nu am putut căuta setul online.'
+      );
+    } finally {
+      setSearching(false);
     }
-
-    setSearchError(
-      `Codul "${clean}" nu este în catalogul integrat. Încearcă un set 1:1 (ex: 7140, 10174, 5935, 1621, 889), încarcă un fișier .mpd/.ldr sau adaugă cheia Rebrickable în "Baza de Date".`
-    );
   };
 
   const handleImportLDrawFile = async (e: React.ChangeEvent<HTMLInputElement>) => {

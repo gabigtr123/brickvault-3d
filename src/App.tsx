@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BuilderStudioView } from './components/BuilderStudioView';
 import { Header } from './components/Header';
 import { SetExplorerView } from './components/SetExplorerView';
@@ -22,6 +22,16 @@ import {
   saveOwnedSet,
   saveSettings,
 } from './db/storageDb';
+import { getSupabaseClient } from './services/supabaseClient';
+import {
+  deleteMocFromCloud,
+  deleteOwnedSetFromCloud,
+  pushLoosePartToCloud,
+  pushMocToCloud,
+  pushOwnedSetToCloud,
+  pushSettingsToCloud,
+  syncAllWithCloud,
+} from './services/syncService';
 import type {
   ActiveTab,
   AppSettings,
@@ -30,6 +40,7 @@ import type {
   OwnedSetRecord,
   PlacedBrick,
   SavedMOC,
+  SyncStatus,
 } from './types/lego';
 
 export function App() {
@@ -42,7 +53,23 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({
     rebrickableApiKey: '',
     defaultBaseplateSize: 16,
+    apiBaseUrl: '',
   });
+  const [dbLoaded, setDbLoaded] = useState(false);
+
+  // Supabase cloud sync state
+  const [userId, setUserId] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+
+  // Latest snapshot ref for async sync calls
+  const snapshotRef = useRef<DatabaseSnapshot>({
+    ownedSets: [],
+    looseParts: [],
+    mocs: [],
+    settings: { rebrickableApiKey: '', defaultBaseplateSize: 16, apiBaseUrl: '' },
+  });
+  snapshotRef.current = { ownedSets, looseParts, mocs, settings };
 
   // Studio session state (allows loading a saved MOC or remixing an official set)
   const [studioBricks, setStudioBricks] = useState<PlacedBrick[]>([]);
@@ -94,11 +121,106 @@ export function App() {
         setLooseParts(snap.looseParts);
         setMocs(snap.mocs);
         setSettings(snap.settings);
+        setDbLoaded(true);
       })
       .catch((err) => {
         console.error('Failed to load IndexedDB:', err);
+        setDbLoaded(true);
       });
   }, []);
+
+  // Full bidirectional cloud sync helper
+  const runCloudSync = useCallback(
+    async (uid: string, silent = false) => {
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('syncing');
+      try {
+        const merged = await syncAllWithCloud(uid, snapshotRef.current);
+        setOwnedSets(merged.ownedSets);
+        setLooseParts(merged.looseParts);
+        setMocs(merged.mocs);
+        setSettings(merged.settings);
+        setSyncStatus('synced');
+        if (!silent) {
+          showToast('Colecția a fost sincronizată cu cloud-ul Supabase!');
+        }
+      } catch (err) {
+        console.error('Cloud sync failed:', err);
+        setSyncStatus('error');
+        if (!silent) {
+          showToast('Eroare la sincronizarea cloud. Datele locale sunt în siguranță.');
+        }
+      }
+    },
+    [showToast]
+  );
+
+  // Listen to Supabase Auth session changes
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    supabase.auth.getSession().then(({ data }) => {
+      const user = data.session?.user ?? null;
+      setUserId(user?.id ?? null);
+      setUserEmail(user?.email ?? null);
+      if (!user) setSyncStatus('local');
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user ?? null;
+      setUserId(user?.id ?? null);
+      setUserEmail(user?.email ?? null);
+      if (!user) {
+        setSyncStatus('local');
+      }
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Trigger initial sync once both IndexedDB is loaded and user is signed in
+  useEffect(() => {
+    if (!dbLoaded || !userId) return;
+    runCloudSync(userId, true);
+  }, [dbLoaded, userId, runCloudSync]);
+
+  // Auto-sync when browser reconnects to internet
+  useEffect(() => {
+    if (!userId) return;
+    const onOnline = () => runCloudSync(userId, true);
+    const onOffline = () => setSyncStatus('offline');
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [userId, runCloudSync]);
+
+  // Helper to run background cloud write without blocking local UI
+  const pushInBackground = useCallback(
+    (op: (uid: string) => Promise<void>) => {
+      if (!userId) return;
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('syncing');
+      op(userId)
+        .then(() => setSyncStatus('synced'))
+        .catch((err) => {
+          console.error('Background cloud push error:', err);
+          setSyncStatus('error');
+        });
+    },
+    [userId]
+  );
 
   // Aggregate total owned parts = parts from owned sets + loose parts
   const ownedInventoryMap = useMemo(() => {
@@ -132,12 +254,14 @@ export function App() {
 
   const handleAddSetToStorage = useCallback(
     async (set: LegoSet) => {
+      const nowIso = new Date().toISOString();
       const existing = ownedSets.find((s) => s.code === set.code);
       const nextRecord: OwnedSetRecord = existing
-        ? { ...existing, quantity: existing.quantity + 1 }
+        ? { ...existing, quantity: existing.quantity + 1, updatedAt: nowIso }
         : {
             code: set.code,
-            addedAt: new Date().toISOString(),
+            addedAt: nowIso,
+            updatedAt: nowIso,
             quantity: 1,
             customSet: set.source === 'builtin' ? undefined : set,
           };
@@ -147,18 +271,20 @@ export function App() {
         const filtered = prev.filter((s) => s.code !== set.code);
         return [...filtered, nextRecord];
       });
+      pushInBackground((uid) => pushOwnedSetToCloud(uid, nextRecord));
       showToast(`Set #${set.code} (${set.name}) adăugat în Depozit (+${set.bricks.length} piese)!`);
     },
-    [ownedSets, showToast]
+    [ownedSets, pushInBackground, showToast]
   );
 
   const handleRemoveOwnedSet = useCallback(
     async (code: string) => {
       await removeOwnedSet(code);
       setOwnedSets((prev) => prev.filter((s) => s.code !== code));
+      pushInBackground((uid) => deleteOwnedSetFromCloud(uid, code));
       showToast(`Setul #${code} a fost eliminat din Depozit.`);
     },
-    [showToast]
+    [pushInBackground, showToast]
   );
 
   const handleUpdateLoosePart = useCallback(
@@ -166,14 +292,21 @@ export function App() {
       const key = partKey(partId, colorId);
       const existing = looseParts.find((p) => p.key === key);
       const nextQty = Math.max(0, (existing?.quantity ?? 0) + delta);
-      const record: LoosePartRecord = { key, partId, colorId, quantity: nextQty };
+      const record: LoosePartRecord = {
+        key,
+        partId,
+        colorId,
+        quantity: nextQty,
+        updatedAt: new Date().toISOString(),
+      };
       await saveLoosePart(record);
       setLooseParts((prev) => {
         const without = prev.filter((p) => p.key !== key);
         return nextQty > 0 ? [...without, record] : without;
       });
+      pushInBackground((uid) => pushLoosePartToCloud(uid, record));
     },
-    [looseParts]
+    [looseParts, pushInBackground]
   );
 
   const handleOpenSetInStudio = useCallback(
@@ -194,18 +327,20 @@ export function App() {
         const without = prev.filter((m) => m.id !== moc.id);
         return [moc, ...without];
       });
+      pushInBackground((uid) => pushMocToCloud(uid, moc));
       showToast(`Creația "${moc.name}" a fost salvată în Depozit!`);
     },
-    [showToast]
+    [pushInBackground, showToast]
   );
 
   const handleDeleteMOC = useCallback(
     async (id: string) => {
       await removeMOC(id);
       setMocs((prev) => prev.filter((m) => m.id !== id));
+      pushInBackground((uid) => deleteMocFromCloud(uid, id));
       showToast('Creația MOC a fost ștearsă.');
     },
-    [showToast]
+    [pushInBackground, showToast]
   );
 
   const handleLoadMOCInStudio = useCallback(
@@ -223,9 +358,10 @@ export function App() {
     async (next: AppSettings) => {
       await saveSettings(next);
       setSettings(next);
+      pushInBackground((uid) => pushSettingsToCloud(uid, next));
       showToast('Setările bazei de date au fost salvate.');
     },
-    [showToast]
+    [pushInBackground, showToast]
   );
 
   const handleImportSnapshot = useCallback(
@@ -235,9 +371,13 @@ export function App() {
       setLooseParts(snap.looseParts);
       setMocs(snap.mocs);
       if (snap.settings) setSettings(snap.settings);
+      if (userId) {
+        snapshotRef.current = snap;
+        runCloudSync(userId, true);
+      }
       showToast('Backup-ul JSON a fost restaurat cu succes!');
     },
-    [showToast]
+    [userId, runCloudSync, showToast]
   );
 
   const handleResetDemo = useCallback(async () => {
@@ -258,6 +398,8 @@ export function App() {
         onOpenSettings={() => setShowSettings(true)}
         canInstallPWA={Boolean(deferredInstallPrompt)}
         onInstallPWA={handleInstallPWA}
+        syncStatus={syncStatus}
+        userEmail={userEmail}
       />
 
       {activeTab === 'explorer' && (
@@ -268,6 +410,7 @@ export function App() {
           onAddSetToStorage={handleAddSetToStorage}
           onOpenInStudio={handleOpenSetInStudio}
           rebrickableApiKey={settings.rebrickableApiKey}
+          apiBaseUrl={settings.apiBaseUrl}
           onOpenSettings={() => setShowSettings(true)}
           onToast={showToast}
         />
@@ -306,6 +449,11 @@ export function App() {
         <SettingsModal
           settings={settings}
           snapshot={{ ownedSets, looseParts, mocs, settings }}
+          userEmail={userEmail}
+          syncStatus={syncStatus}
+          onSyncNow={() => {
+            if (userId) runCloudSync(userId, false);
+          }}
           onSaveSettings={handleSaveSettings}
           onImportSnapshot={handleImportSnapshot}
           onResetDemo={handleResetDemo}

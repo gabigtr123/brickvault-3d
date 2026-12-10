@@ -37,3 +37,21 @@ npm run dev
 ```
 
 Deschide adresa locală afișată de Vite (de obicei `http://localhost:5173`).
+
+## Configurare Cloud 100% Gratuită (Opțional)
+
+### 1. Cloudflare Worker — Proxy & Cache LDraw OMR + Rebrickable (`worker/`)
+```bash
+cd worker
+npm install
+npx wrangler login
+npx wrangler secret put REBRICKABLE_API_KEY   # opțional
+npx wrangler deploy
+```
+Copiază URL-ul rezultat (ex: `https://brickvault-api.<user>.workers.dev`) în **GitHub Repository Variables** ca `VITE_API_BASE_URL` (sau direct în aplicație la *Baza de Date*).
+
+### 2. Supabase — Conturi & Sincronizare Telefon ↔ PC (`supabase/schema.sql`)
+1. Creează un proiect gratuit pe [supabase.com](https://supabase.com).
+2. Rulează scriptul [`supabase/schema.sql`](supabase/schema.sql) în **SQL Editor**.
+3. Adaugă `VITE_SUPABASE_URL` și `VITE_SUPABASE_ANON_KEY` în **GitHub Repository Variables** (Settings → Secrets and variables → Actions → Variables) și relansează workflow-ul GitHub Pages.
+

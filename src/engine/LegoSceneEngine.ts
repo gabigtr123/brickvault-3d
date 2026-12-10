@@ -429,6 +429,7 @@ export class LegoSceneEngine {
   public async loadLDrawModel(opts: {
     url?: string;
     text?: string;
+    partsLibraryUrl?: string;
   }): Promise<{ numBuildingSteps: number; partCount: number }> {
     // Clear simple brick meshes and previous LDraw model
     while (this.bricksGroup.children.length > 0) {
@@ -442,6 +443,18 @@ export class LegoSceneEngine {
     const loader = new LDrawLoader();
     loader.setConditionalLineMaterial(LDrawConditionalLineMaterial as never);
     loader.smoothNormals = true;
+
+    if (opts.partsLibraryUrl) {
+      const normalizedLib = opts.partsLibraryUrl.endsWith('/')
+        ? opts.partsLibraryUrl
+        : `${opts.partsLibraryUrl}/`;
+      loader.setPartsLibraryPath(normalizedLib);
+      try {
+        await loader.preloadMaterials(`${normalizedLib}LDConfig.ldr`);
+      } catch {
+        // Fallback to embedded colors if LDConfig.ldr is unreachable offline
+      }
+    }
 
     const group: THREE.Group = await new Promise((resolve, reject) => {
       if (opts.text) {

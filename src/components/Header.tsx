@@ -2,12 +2,15 @@ import React from 'react';
 import {
   Box,
   Boxes,
+  Cloud,
+  CloudOff,
   Database,
   Download,
   Hammer,
+  RefreshCw,
   Search,
 } from 'lucide-react';
-import type { ActiveTab } from '../types/lego';
+import type { ActiveTab, SyncStatus } from '../types/lego';
 
 interface HeaderProps {
   activeTab: ActiveTab;
@@ -17,6 +20,8 @@ interface HeaderProps {
   onOpenSettings: () => void;
   canInstallPWA?: boolean;
   onInstallPWA?: () => void;
+  syncStatus?: SyncStatus;
+  userEmail?: string | null;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -27,7 +32,27 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   canInstallPWA,
   onInstallPWA,
+  syncStatus = 'local',
+  userEmail,
 }) => {
+  const renderSyncIcon = () => {
+    if (syncStatus === 'syncing') return <RefreshCw size={15} className="spin-icon" />;
+    if (syncStatus === 'synced') return <Cloud size={15} />;
+    if (syncStatus === 'offline' || syncStatus === 'error') return <CloudOff size={15} />;
+    return <Database size={15} />;
+  };
+
+  const syncLabel =
+    syncStatus === 'synced'
+      ? 'Cloud Sync'
+      : syncStatus === 'syncing'
+        ? 'Sincronizare...'
+        : syncStatus === 'offline'
+          ? 'Offline'
+          : syncStatus === 'error'
+            ? 'Eroare Sync'
+            : 'Baza de Date';
+
   return (
     <header className="top-header">
       <div className="brand">
@@ -96,10 +121,14 @@ export const Header: React.FC<HeaderProps> = ({
           type="button"
           className="btn"
           onClick={onOpenSettings}
-          title="Baza de date, Backup & Rebrickable API"
+          title={
+            userEmail
+              ? `Conectat ca ${userEmail} — Baza de date, Cloud Sync & API`
+              : 'Baza de date, Cloud Sync & API LEGO'
+          }
         >
-          <Database size={15} />
-          <span>Baza de Date</span>
+          {renderSyncIcon()}
+          <span>{syncLabel}</span>
         </button>
       </div>
     </header>
