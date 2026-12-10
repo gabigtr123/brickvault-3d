@@ -53,8 +53,11 @@ export class LegoSceneEngine {
   private bricksGroup: THREE.Group;
   private ldrawGroup: THREE.Group;
   private ldrawModelRoot: THREE.Group | null = null;
-  private ldrawOriginalPos = new Map<THREE.Object3D, THREE.Vector3>();
-  private ldrawCenterLocal = new THREE.Vector3();
+  private ldrawParts: Array<{
+    obj: THREE.Object3D;
+    origPos: THREE.Vector3;
+    explodeOffset: THREE.Vector3;
+  }> = [];
   private ghostGroup: THREE.Group;
 
   private brickMeshes = new Map<string, THREE.Group>();
@@ -420,7 +423,7 @@ export class LegoSceneEngine {
       this.ldrawGroup.remove(this.ldrawGroup.children[0]);
     }
     this.ldrawModelRoot = null;
-    this.ldrawOriginalPos.clear();
+    this.ldrawParts = [];
   }
 
   public async loadLDrawModel(opts: {
@@ -474,20 +477,6 @@ export class LegoSceneEngine {
       });
     }
 
-    let partCount = 0;
-    // Save original child positions for Exploded View
-    const localBox = new THREE.Box3().setFromObject(group);
-    const localCenter = new THREE.Vector3();
-    localBox.getCenter(localCenter);
-    this.ldrawCenterLocal.copy(localCenter);
-
-    for (const child of group.children) {
-      this.ldrawOriginalPos.set(child, child.position.clone());
-      if (child.userData?.buildingStep !== undefined) {
-        partCount += 1;
-      }
-    }
-
     const wrapper = new THREE.Group();
     wrapper.add(group);
     wrapper.updateMatrixWorld(true);
@@ -497,7 +486,58 @@ export class LegoSceneEngine {
     const center = new THREE.Vector3();
     box.getCenter(center);
     wrapper.position.set(-center.x, -box.min.y, -center.z);
+    wrapper.updateMatrixWorld(true);
 
+    // Compute world-space model center after centering
+    const centeredBox = new THREE.Box3().setFromObject(wrapper);
+    const modelCenterWorld = new THREE.Vector3();
+    centeredBox.getCenter(modelCenterWorld);
+
+    // Collect every leaf part group (a Group that directly owns Mesh geometry)
+    // so Exploded View spreads every real LEGO brick radially + vertically!
+    const parts: typeof this.ldrawParts = [];
+    const partBox = new THREE.Box3();
+    const partCenterWorld = new THREE.Vector3();
+    const parentWorldQuat = new THREE.Quaternion();
+    const parentWorldScale = new THREE.Vector3();
+    const parentWorldPos = new THREE.Vector3();
+
+    group.traverse((obj) => {
+      if (obj === group || !(obj as THREE.Group).isGroup) return;
+      const hasDirectMesh = obj.children.some((c) => (c as THREE.Mesh).isMesh);
+      if (!hasDirectMesh || !obj.parent) return;
+
+      partBox.setFromObject(obj);
+      if (partBox.isEmpty()) return;
+      partBox.getCenter(partCenterWorld);
+
+      // Desired world-space explode vector: outward from model center + upward
+      const worldDir = partCenterWorld.clone().sub(modelCenterWorld);
+      const dist = worldDir.length();
+      if (dist < 0.001) {
+        worldDir.set(0, 1, 0);
+      } else {
+        worldDir.multiplyScalar(0.65);
+      }
+      worldDir.y += Math.max(0, partCenterWorld.y - centeredBox.min.y) * 0.45;
+
+      // Convert world-space offset into obj.parent's local space
+      obj.parent.matrixWorld.decompose(parentWorldPos, parentWorldQuat, parentWorldScale);
+      const localOffset = worldDir
+        .clone()
+        .applyQuaternion(parentWorldQuat.clone().invert());
+      localOffset.x /= parentWorldScale.x || 1;
+      localOffset.y /= parentWorldScale.y || 1;
+      localOffset.z /= parentWorldScale.z || 1;
+
+      parts.push({
+        obj,
+        origPos: obj.position.clone(),
+        explodeOffset: localOffset,
+      });
+    });
+
+    this.ldrawParts = parts;
     this.ldrawGroup.add(wrapper);
     this.ldrawModelRoot = group;
 
@@ -513,7 +553,7 @@ export class LegoSceneEngine {
 
     return {
       numBuildingSteps,
-      partCount: Math.max(partCount, group.children.length),
+      partCount: Math.max(parts.length, group.children.length),
     };
   }
 
@@ -564,12 +604,14 @@ export class LegoSceneEngine {
 
   private applyAssemblyVisibility(): void {
     if (this.ldrawModelRoot) {
-      for (const child of this.ldrawModelRoot.children) {
-        const step = child.userData?.buildingStep;
+      const root = this.ldrawModelRoot;
+      root.traverse((obj) => {
+        if (obj === root || !(obj as THREE.Group).isGroup) return;
+        const step = obj.userData?.buildingStep;
         if (typeof step === 'number') {
-          child.visible = step < this.assemblyCount;
+          obj.visible = step < this.assemblyCount;
         }
-      }
+      });
       return;
     }
 
@@ -585,16 +627,11 @@ export class LegoSceneEngine {
     this.explodedFactor = Math.max(0, Math.min(1, factor));
 
     if (this.ldrawModelRoot) {
-      for (const child of this.ldrawModelRoot.children) {
-        const orig = this.ldrawOriginalPos.get(child);
-        if (!orig) continue;
-        // Spread radially & vertically in LDraw local space
-        const step = Number(child.userData?.buildingStep) || 0;
-        const spread = this.explodedFactor * 0.45;
-        child.position.set(
-          orig.x * (1 + spread),
-          orig.y * (1 + spread) - step * 3.5 * this.explodedFactor,
-          orig.z * (1 + spread)
+      for (const part of this.ldrawParts) {
+        part.obj.position.set(
+          part.origPos.x + part.explodeOffset.x * this.explodedFactor,
+          part.origPos.y + part.explodeOffset.y * this.explodedFactor,
+          part.origPos.z + part.explodeOffset.z * this.explodedFactor
         );
       }
       this.needsRender = true;

@@ -145,10 +145,7 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
   // Auto-play assembly animation
   useEffect(() => {
     if (!isPlaying) return;
-    if (assemblyStep >= maxSteps) {
-      setAssemblyStep(1);
-    }
-    const intervalMs = isLDraw ? 260 : 110;
+    const intervalMs = isLDraw ? (maxSteps > 50 ? 120 : 220) : 100;
     const timer = window.setInterval(() => {
       setAssemblyStep((prev) => {
         if (prev >= maxSteps) {
@@ -467,7 +464,12 @@ export const SetExplorerView: React.FC<SetExplorerViewProps> = ({
               id="btn-play-assembly"
               type="button"
               className="btn btn-sm btn-dark"
-              onClick={() => setIsPlaying((p) => !p)}
+              onClick={() => {
+                if (!isPlaying && assemblyStep >= maxSteps) {
+                  setAssemblyStep(1);
+                }
+                setIsPlaying((p) => !p);
+              }}
               disabled={loadingModel}
             >
               {isPlaying ? <Pause size={14} /> : <Play size={14} />}
